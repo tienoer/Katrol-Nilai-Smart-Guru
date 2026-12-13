@@ -128,7 +128,7 @@
                     <i class="fa-solid fa-bars text-lg"></i>
                 </button>
                 <div class="flex items-center gap-3 cursor-pointer" onclick="navigateTo('dashboard')">
-                    <div class="w-10 h-10 rounded-xl bg-white text-primary-700 flex items-center justify-center shadow-inner font-extrabold text-xl shrink-0">
+                    <div id="header-logo-container" class="w-10 h-10 rounded-xl bg-white text-primary-700 flex items-center justify-center shadow-inner font-extrabold text-xl shrink-0 overflow-hidden">
                         <i class="fa-solid fa-graduation-cap"></i>
                     </div>
                     <div>
@@ -343,6 +343,9 @@
                         if (!parsed.developerName || parsed.developerName === 'Tim Smart Guru Indonesia') {
                             parsed.developerName = 'Eti, S.Pd.SD';
                         }
+                        if (parsed.school && parsed.school.logo === undefined) {
+                            parsed.school.logo = '';
+                        }
                         return parsed;
                     }
                 }
@@ -357,7 +360,8 @@
                     jenjang: 'SD / MI',
                     namaSekolah: 'SD Negeri 1 Nusantara',
                     tahunPelajaran: '2025/2026',
-                    semester: 'Genap'
+                    semester: 'Genap',
+                    logo: ''
                 },
                 classes: [initialClass],
                 activeClassId: initialClass.id,
@@ -432,96 +436,38 @@
             selector.innerHTML = appState.classes.map(c =>
                 `<option value="${c.id}" class="text-slate-800 font-semibold" ${c.id === appState.activeClassId ? 'selected' : ''}>${c.name}</option>`
             ).join('');
+            updateHeaderLogo();
+        }
+
+        function updateHeaderLogo() {
+            const container = document.getElementById('header-logo-container');
+            if (!container) return;
+            const logo = appState.school?.logo;
+            if (logo) {
+                container.innerHTML = `<img src="${logo}" alt="Logo Sekolah" class="w-full h-full object-contain p-1">`;
+            } else {
+                container.innerHTML = `<i class="fa-solid fa-graduation-cap"></i>`;
+            }
         }
 
         // =========================================================================
-        // 2. MESIN PERHITUNGAN NILAI, BOBOT OTOMATIS, KATROL & PERINGKAT
+        // 2. MESIN PERHITUNGAN NILAI, BOBOT OTOMATIS, KATROL & LEGER
         // =========================================================================
         function getActiveComponentsList(subj) {
-            const base = subj.components.filter(c => c.active);
-            const extra = (subj.extraColumns || []).filter(c => c.active);
-            return [...base, ...extra];
+            if (!subj) return [];
+            return [...(subj.components || []), ...(subj.extraColumns || [])].filter(c => c.active);
         }
 
-        function calculateAttendancePercentage(student, cls) {
-            const eff = Number(cls.attendanceSettings?.effectiveDays) || 100;
-            const s = Number(student.sakit) || 0;
-            const i = Number(student.izin) || 0;
-            const a = Number(student.alpha) || 0;
-            const present = Math.max(0, eff - s - i - a);
-            return Math.min(100, Math.max(0, (present / eff) * 100));
+        function calculateAttendancePercentage(stu, cls) {
+            const effectiveDays = Math.max(1, Number(cls?.attendanceSettings?.effectiveDays || 100));
+            const s = Number(stu.sakit || 0);
+            const i = Number(stu.izin || 0);
+            const a = Number(stu.alpha || 0);
+            const present = Math.max(0, effectiveDays - s - i - a);
+            return (present / effectiveDays) * 100;
         }
 
-        function calculateStudentRawGrade(student, subj, cls, applyExamKatrol = false, examStats = null) {
-            const activeComps = getActiveComponentsList(subj);
-            const stuGrades = subj.grades[student.id] || {};
-
-            let weightedSum = 0;
-            let totalAvailableWeight = 0;
-
-            activeComps.forEach(comp => {
-                const rawVal = stuGrades[comp.id];
-                if (rawVal !== undefined && rawVal !== null && rawVal !== '' && !isNaN(Number(rawVal))) {
-                    let val = Number(rawVal);
-                    if (applyExamKatrol && ['sumatif', 'asts', 'asas'].includes(comp.id)) {
-                        val = applyKatrolFormula(val, subj.katrol, examStats);
-                    }
-                    const w = Number(comp.weight) || 0;
-                    weightedSum += val * w;
-                    totalAvailableWeight += w;
-                }
-            });
-
-            if (cls.attendanceSettings?.includeInGrade) {
-                const attScore = calculateAttendancePercentage(student, cls);
-                const attWeight = Number(cls.attendanceSettings.attendanceWeight) || 10;
-                weightedSum += attScore * attWeight;
-                totalAvailableWeight += attWeight;
-            }
-
-            if (totalAvailableWeight === 0) return null;
-            return Number((weightedSum / totalAvailableWeight).toFixed(2));
-        }
-
-        function applyKatrolFormula(originalScore, katrolCfg, classStats = { min: 0, max: 100 }) {
-            if (originalScore === null || originalScore === undefined || isNaN(originalScore)) return null;
-            let adjusted = Number(originalScore);
-            const method = katrolCfg.method || 'none';
-
-            if (method === 'none') {
-                adjusted = originalScore;
-            } else if (method === 'add') {
-                const pts = Number(katrolCfg.addPoints) || 0;
-                adjusted = originalScore + pts;
-            } else if (method === 'kktp') {
-                const target = Number(katrolCfg.kktpTarget) || 75;
-                if (originalScore < target) {
-                    adjusted = target;
-                }
-            } else if (method === 'sqrt') {
-                adjusted = Math.sqrt(Math.max(0, originalScore)) * 10;
-            } else if (method === 'minmax') {
-                const tMin = Number(katrolCfg.minTarget) || 75;
-                const tMax = Number(katrolCfg.maxTarget) || 95;
-                const oMin = classStats.min;
-                const oMax = classStats.max;
-
-                if (oMax === oMin) {
-                    adjusted = originalScore < tMin ? tMin : originalScore;
-                } else {
-                    adjusted = tMin + ((originalScore - oMin) / (oMax - oMin)) * (tMax - tMin);
-                }
-            }
-
-            if (katrolCfg.preventDrop && adjusted < originalScore) {
-                adjusted = originalScore;
-            }
-
-            adjusted = Math.min(100, Math.max(0, adjusted));
-            return Number(adjusted.toFixed(2));
-        }
-
-        function getPredicate(score, predicates) {
+        function getPredicateForScore(score, predicates) {
             if (score === null || score === undefined || isNaN(score)) return '-';
             const p = predicates || { A: 90, B: 80, C: 70 };
             if (score >= Number(p.A)) return 'A';
@@ -530,59 +476,141 @@
             return 'D';
         }
 
+        function applySingleKatrolFormula(val, k, minRaw, maxRaw) {
+            if (val === null || val === undefined || isNaN(val)) return null;
+            let result = val;
+            switch (k.method) {
+                case 'add':
+                    result = val + Number(k.addPoints || 0);
+                    break;
+                case 'kktp':
+                    const target = Number(k.kktpTarget || 75);
+                    result = val < target ? target : val;
+                    break;
+                case 'sqrt':
+                    result = Math.sqrt(Math.max(0, val)) * 10;
+                    break;
+                case 'minmax':
+                    const tMin = Number(k.minTarget || 75);
+                    const tMax = Number(k.maxTarget || 95);
+                    if (maxRaw > minRaw) {
+                        result = tMin + ((val - minRaw) / (maxRaw - minRaw)) * (tMax - tMin);
+                    } else {
+                        result = val < tMin ? tMin : val;
+                    }
+                    break;
+                case 'none':
+                default:
+                    result = val;
+                    break;
+            }
+            if (k.preventDrop && result < val) {
+                result = val;
+            }
+            return Math.min(100, Math.max(0, Number(result.toFixed(2))));
+        }
+
         function computeSubjectResults(cls, subj) {
-            const rawScores = {};
+            const activeComps = getActiveComponentsList(subj);
+            const k = subj.katrol || { method: 'none', stage: 'final', preventDrop: true };
+            const examCompIds = ['sumatif', 'asts', 'asas'];
+
+            // Hitung nilai asli (raw) per siswa terlebih dahulu
+            const rawMap = {};
             const validRaws = [];
+            const validExamValues = [];
 
             cls.students.forEach(stu => {
-                const raw = calculateStudentRawGrade(stu, subj, cls, false);
-                rawScores[stu.id] = raw;
-                if (raw !== null) validRaws.push(raw);
+                const g = subj.grades[stu.id] || {};
+                let weightedSum = 0;
+                let availableWeight = 0;
+
+                activeComps.forEach(comp => {
+                    const val = g[comp.id];
+                    if (val !== undefined && val !== null && val !== '' && !isNaN(Number(val))) {
+                        const numVal = Number(val);
+                        const w = Number(comp.weight || 0);
+                        weightedSum += numVal * w;
+                        availableWeight += w;
+                        if (examCompIds.includes(comp.id)) {
+                            validExamValues.push(numVal);
+                        }
+                    }
+                });
+
+                if (availableWeight > 0) {
+                    const rawScore = Number((weightedSum / availableWeight).toFixed(2));
+                    rawMap[stu.id] = rawScore;
+                    validRaws.push(rawScore);
+                } else {
+                    rawMap[stu.id] = null;
+                }
             });
 
             const minRaw = validRaws.length > 0 ? Math.min(...validRaws) : 0;
             const maxRaw = validRaws.length > 0 ? Math.max(...validRaws) : 100;
-
-            const validExamScores = [];
-            cls.students.forEach(stu => {
-                const g = subj.grades[stu.id] || {};
-                ['sumatif', 'asts', 'asas'].forEach(k => {
-                    if (g[k] !== undefined && g[k] !== null && g[k] !== '') {
-                        validExamScores.push(Number(g[k]));
-                    }
-                });
-            });
-            const examStats = {
-                min: validExamScores.length > 0 ? Math.min(...validExamScores) : 0,
-                max: validExamScores.length > 0 ? Math.max(...validExamScores) : 100
-            };
+            const minExam = validExamValues.length > 0 ? Math.min(...validExamValues) : 0;
+            const maxExam = validExamValues.length > 0 ? Math.max(...validExamValues) : 100;
 
             const results = {};
             cls.students.forEach(stu => {
-                const raw = rawScores[stu.id];
-                let katrolScore = null;
+                const raw = rawMap[stu.id];
+                if (raw === null) {
+                    results[stu.id] = {
+                        raw: null,
+                        katrol: null,
+                        finalReport: null,
+                        status: 'Belum Dinilai',
+                        predicate: '-',
+                        isTuntas: false
+                    };
+                    return;
+                }
 
-                if (raw !== null) {
-                    if (subj.katrol.method === 'none') {
-                        katrolScore = raw;
-                    } else if (subj.katrol.stage === 'exam') {
-                        katrolScore = calculateStudentRawGrade(stu, subj, cls, true, examStats);
+                let katrolScore = raw;
+                if (k.method !== 'none') {
+                    if (k.stage === 'exam') {
+                        const g = subj.grades[stu.id] || {};
+                        let weightedSum = 0;
+                        let availableWeight = 0;
+                        activeComps.forEach(comp => {
+                            const val = g[comp.id];
+                            if (val !== undefined && val !== null && val !== '' && !isNaN(Number(val))) {
+                                let numVal = Number(val);
+                                if (examCompIds.includes(comp.id)) {
+                                    numVal = applySingleKatrolFormula(numVal, k, minExam, maxExam);
+                                }
+                                const w = Number(comp.weight || 0);
+                                weightedSum += numVal * w;
+                                availableWeight += w;
+                            }
+                        });
+                        katrolScore = availableWeight > 0 ? Number((weightedSum / availableWeight).toFixed(2)) : raw;
+                        if (k.preventDrop && katrolScore < raw) katrolScore = raw;
                     } else {
-                        katrolScore = applyKatrolFormula(raw, subj.katrol, { min: minRaw, max: maxRaw });
+                        katrolScore = applySingleKatrolFormula(raw, k, minRaw, maxRaw);
                     }
                 }
 
-                const finalReport = katrolScore !== null ? Math.round(katrolScore) : null;
-                const isTuntas = finalReport !== null ? finalReport >= Number(subj.kktp) : false;
-                const predicate = getPredicate(finalReport, subj.predicates);
+                let finalReport = katrolScore;
+                const att = cls.attendanceSettings;
+                if (att && att.includeInGrade) {
+                    const attPct = calculateAttendancePercentage(stu, cls);
+                    const attW = Math.min(50, Math.max(0, Number(att.attendanceWeight || 10)));
+                    finalReport = Number(((katrolScore * (100 - attW) + attPct * attW) / 100).toFixed(2));
+                }
+
+                finalReport = Math.min(100, Math.max(0, Number(finalReport.toFixed(2))));
+                const isTuntas = finalReport >= Number(subj.kktp || 75);
+                const predicate = getPredicateForScore(finalReport, subj.predicates);
 
                 results[stu.id] = {
                     raw,
                     katrol: katrolScore,
                     finalReport,
-                    isTuntas,
-                    status: finalReport === null ? 'Belum Dinilai' : (isTuntas ? 'Tuntas' : 'Belum Tuntas'),
-                    predicate
+                    status: isTuntas ? 'Tuntas' : 'Belum Tuntas',
+                    predicate,
+                    isTuntas
                 };
             });
 
@@ -599,34 +627,34 @@
             });
 
             const rows = cls.students.map((stu, idx) => {
+                const subjScores = {};
                 let totalScore = 0;
-                let countSubj = 0;
+                let gradedCount = 0;
                 let tuntasCount = 0;
                 let belumTuntasCount = 0;
-                const subjScores = {};
 
                 cls.subjects.forEach(subj => {
-                    const res = subjectComputations[subj.id][stu.id];
+                    const res = subjectComputations[subj.id]?.[stu.id] || { finalReport: null, isTuntas: false };
                     subjScores[subj.id] = res;
-                    if (res && res.finalReport !== null) {
+                    if (res.finalReport !== null) {
                         totalScore += res.finalReport;
-                        countSubj++;
+                        gradedCount++;
                         if (res.isTuntas) tuntasCount++;
                         else belumTuntasCount++;
                     }
                 });
 
-                const avg = countSubj > 0 ? Number((totalScore / countSubj).toFixed(2)) : 0;
-                const avgPred = countSubj > 0 ? getPredicate(avg, { A: 90, B: 80, C: 70 }) : '-';
+                const avg = gradedCount > 0 ? Number((totalScore / gradedCount).toFixed(2)) : 0;
+                const predicate = gradedCount > 0 ? getPredicateForScore(avg, { A: 90, B: 80, C: 70 }) : '-';
                 const attPct = Number(calculateAttendancePercentage(stu, cls).toFixed(1));
 
                 return {
                     no: idx + 1,
                     student: stu,
                     subjScores,
-                    totalScore,
+                    totalScore: Number(totalScore.toFixed(2)),
                     avg,
-                    predicate: avgPred,
+                    predicate,
                     tuntasCount,
                     belumTuntasCount,
                     attPct,
@@ -634,29 +662,32 @@
                 };
             });
 
-            const sortedForRank = [...rows].sort((a, b) => b.avg - a.avg);
-            let currentRank = 1;
-            sortedForRank.forEach((item, index) => {
-                if (index > 0) {
-                    const prev = sortedForRank[index - 1];
-                    if (item.avg < prev.avg) {
-                        if (appState.rankingTieMethod === 'dense') {
-                            currentRank += 1;
-                        } else {
-                            currentRank = index + 1;
-                        }
-                    }
-                }
-                item.rank = currentRank;
+            const sorted = [...rows].sort((a, b) => {
+                if (b.avg !== a.avg) return b.avg - a.avg;
+                return b.totalScore - a.totalScore;
             });
 
-            return { rows, sorted: sortedForRank };
+            const tieMethod = appState.rankingTieMethod || 'competition';
+            sorted.forEach((item, idx) => {
+                if (idx === 0) {
+                    item.rank = 1;
+                } else {
+                    const prev = sorted[idx - 1];
+                    if (item.avg === prev.avg && item.totalScore === prev.totalScore) {
+                        item.rank = prev.rank;
+                    } else {
+                        item.rank = tieMethod === 'dense' ? prev.rank + 1 : idx + 1;
+                    }
+                }
+            });
+
+            return { rows, sorted };
         }
 
         // =========================================================================
-        // 3. UI HELPERS: TOAST, MODAL KONFIRMASI, MODAL PASTE & NAVIGASI
+        // 3. UI HELPERS (TOAST, MODAL KONFIRMASI, MODAL PASTE, NAVIGASI SIDEBAR)
         // =========================================================================
-        function showToast(message, type = 'info') {
+        function showToast(message, type = 'success') {
             const container = document.getElementById('toast-container');
             if (!container) return;
 
@@ -664,7 +695,7 @@
                 success: 'bg-emerald-600 text-white border-emerald-700',
                 error: 'bg-red-600 text-white border-red-700',
                 warning: 'bg-amber-500 text-white border-amber-600',
-                info: 'bg-primary-700 text-white border-primary-800'
+                info: 'bg-primary-600 text-white border-primary-700'
             };
             const icons = {
                 success: 'fa-circle-check',
@@ -674,113 +705,135 @@
             };
 
             const toast = document.createElement('div');
-            toast.className = `${colors[type] || colors.info} px-4 py-3 rounded-xl shadow-lg border flex items-center gap-3 text-xs sm:text-sm font-semibold pointer-events-auto transform transition-all duration-300 translate-y-2 opacity-0`;
-            toast.innerHTML = `<i class="fa-solid ${icons[type] || icons.info} text-base"></i><span>${message}</span>`;
+            toast.className = `pointer-events-auto flex items-center gap-2.5 px-4 py-3 rounded-xl shadow-lg border text-xs sm:text-sm font-semibold transform transition-all duration-300 ${colors[type] || colors.info}`;
+            toast.innerHTML = `<i class="fa-solid ${icons[type] || icons.info}"></i><span>${message}</span>`;
 
             container.appendChild(toast);
-            requestAnimationFrame(() => {
-                toast.classList.remove('translate-y-2', 'opacity-0');
-            });
-
             setTimeout(() => {
                 toast.classList.add('opacity-0', 'translate-y-2');
                 setTimeout(() => toast.remove(), 300);
             }, 3000);
         }
 
-        let confirmCallback = null;
         function showConfirmModal(title, message, onConfirm) {
-            document.getElementById('confirm-title').textContent = title;
-            document.getElementById('confirm-message').textContent = message;
-            confirmCallback = onConfirm;
             const modal = document.getElementById('confirm-modal');
+            const titleEl = document.getElementById('confirm-title');
+            const msgEl = document.getElementById('confirm-message');
+            const okBtn = document.getElementById('confirm-ok-btn');
+            const cancelBtn = document.getElementById('confirm-cancel-btn');
+
+            if (!modal) return;
+            titleEl.textContent = title;
+            msgEl.textContent = message;
+
             modal.classList.remove('hidden');
             modal.classList.add('flex');
+
+            const cleanup = () => {
+                modal.classList.add('hidden');
+                modal.classList.remove('flex');
+                okBtn.onclick = null;
+                cancelBtn.onclick = null;
+            };
+
+            cancelBtn.onclick = cleanup;
+            okBtn.onclick = () => {
+                cleanup();
+                if (typeof onConfirm === 'function') onConfirm();
+            };
         }
 
-        function closeConfirmModal() {
-            const modal = document.getElementById('confirm-modal');
-            modal.classList.add('hidden');
-            modal.classList.remove('flex');
-            confirmCallback = null;
-        }
-
-        document.getElementById('confirm-cancel-btn').addEventListener('click', closeConfirmModal);
-        document.getElementById('confirm-ok-btn').addEventListener('click', () => {
-            if (confirmCallback) confirmCallback();
-            closeConfirmModal();
-        });
-
-        let pasteCallback = null;
         function openPasteModal(title, desc, onProcess) {
-            document.getElementById('paste-modal-title').innerHTML = `<i class="fa-solid fa-paste text-primary-600"></i> ${title}`;
-            document.getElementById('paste-modal-desc').textContent = desc;
-            document.getElementById('paste-textarea').value = '';
-            pasteCallback = onProcess;
             const modal = document.getElementById('paste-modal');
+            const titleEl = document.getElementById('paste-modal-title');
+            const descEl = document.getElementById('paste-modal-desc');
+            const textarea = document.getElementById('paste-textarea');
+            const processBtn = document.getElementById('paste-process-btn');
+
+            if (!modal) return;
+            titleEl.innerHTML = `<i class="fa-solid fa-paste text-primary-600"></i> ${title}`;
+            descEl.textContent = desc;
+            textarea.value = '';
+
             modal.classList.remove('hidden');
             modal.classList.add('flex');
-            setTimeout(() => document.getElementById('paste-textarea').focus(), 100);
+            setTimeout(() => textarea.focus(), 100);
+
+            processBtn.onclick = () => {
+                const val = textarea.value;
+                closePasteModal();
+                if (typeof onProcess === 'function') onProcess(val);
+            };
         }
 
         function closePasteModal() {
             const modal = document.getElementById('paste-modal');
+            if (!modal) return;
             modal.classList.add('hidden');
             modal.classList.remove('flex');
-            pasteCallback = null;
         }
-
-        document.getElementById('paste-process-btn').addEventListener('click', () => {
-            const text = document.getElementById('paste-textarea').value;
-            if (pasteCallback) pasteCallback(text);
-            closePasteModal();
-        });
 
         function toggleMobileSidebar() {
             const sidebar = document.getElementById('sidebar');
             const overlay = document.getElementById('sidebar-overlay');
-            sidebar.classList.toggle('-translate-x-full');
-            overlay.classList.toggle('hidden');
-        }
-
-        document.getElementById('mobile-menu-btn').addEventListener('click', toggleMobileSidebar);
-
-        function navigateTo(page) {
-            currentPage = page;
-            const sidebar = document.getElementById('sidebar');
-            const overlay = document.getElementById('sidebar-overlay');
-            if (!sidebar.classList.contains('-translate-x-full') && window.innerWidth < 1024) {
+            if (!sidebar || !overlay) return;
+            const isClosed = sidebar.classList.contains('-translate-x-full');
+            if (isClosed) {
+                sidebar.classList.remove('-translate-x-full');
+                overlay.classList.remove('hidden');
+            } else {
                 sidebar.classList.add('-translate-x-full');
                 overlay.classList.add('hidden');
             }
+        }
 
-            document.querySelectorAll('.nav-btn').forEach(btn => {
-                if (btn.dataset.page === page) {
-                    btn.className = 'nav-btn w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-bold transition text-left bg-primary-600 text-white shadow-sm';
-                } else {
-                    btn.className = 'nav-btn w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-semibold transition text-left text-slate-600 hover:bg-primary-50 hover:text-primary-700';
-                }
-            });
+        document.addEventListener('DOMContentLoaded', () => {
+            const mobileBtn = document.getElementById('mobile-menu-btn');
+            if (mobileBtn) {
+                mobileBtn.addEventListener('click', toggleMobileSidebar);
+            }
+        });
 
+        function navigateTo(page) {
+            currentPage = page;
+            // Tutup sidebar mobile saat menu dipilih
+            const sidebar = document.getElementById('sidebar');
+            const overlay = document.getElementById('sidebar-overlay');
+            if (sidebar && !sidebar.classList.contains('-translate-x-full') && window.innerWidth < 1024) {
+                sidebar.classList.add('-translate-x-full');
+                if (overlay) overlay.classList.add('hidden');
+            }
             renderPage();
         }
 
-        function destroyActiveCharts() {
-            activeCharts.forEach(ch => ch.destroy());
-            activeCharts = [];
-        }
-
-        // =========================================================================
-        // 4. RENDERER HALAMAN-HALAMAN APLIKASI
-        // =========================================================================
         function renderPage() {
-            destroyActiveCharts();
+            // Hancurkan grafik Chart.js sebelumnya jika ada
+            activeCharts.forEach(c => {
+                try { c.destroy(); } catch (e) {}
+            });
+            activeCharts = [];
+
             updateClassSelector();
-            const sidebarDev = document.getElementById('sidebar-dev-name');
-            if (sidebarDev) sidebarDev.textContent = appState.developerName || 'Eti, S.Pd.SD';
+
+            // Update status aktif tombol navigasi sidebar
+            document.querySelectorAll('.nav-btn').forEach(btn => {
+                if (btn.dataset.page === currentPage) {
+                    btn.classList.add('bg-primary-50', 'text-primary-700', 'font-bold');
+                    btn.classList.remove('text-slate-600', 'hover:bg-slate-50');
+                } else {
+                    btn.classList.remove('bg-primary-50', 'text-primary-700', 'font-bold');
+                    btn.classList.add('text-slate-600', 'hover:bg-slate-50');
+                }
+            });
+
+            const sidebarNameEl = document.getElementById('sidebar-dev-name');
+            if (sidebarNameEl) {
+                sidebarNameEl.textContent = appState.developerName || 'Eti, S.Pd.SD';
+            }
 
             const container = document.getElementById('app-content');
             const cls = getActiveClass();
+            if (!container) return;
 
             switch (currentPage) {
                 case 'dashboard': renderDashboard(container, cls); break;
@@ -796,10 +849,13 @@
                 case 'export-excel': renderExportExcel(container, cls); break;
                 case 'backup': renderBackup(container); break;
                 case 'petunjuk': renderPetunjuk(container); break;
-                default: renderDashboard(container, cls);
+                default: renderDashboard(container, cls); break;
             }
         }
 
+        // =========================================================================
+        // 4. RENDER HALAMAN-HALAMAN APLIKASI
+        // =========================================================================
         // -------------------------------------------------------------------------
         // HALAMAN 1: DASHBOARD UTAMA
         // -------------------------------------------------------------------------
@@ -954,6 +1010,7 @@
         // -------------------------------------------------------------------------
         function renderSekolah(container) {
             const s = appState.school;
+            const hasLogo = Boolean(s.logo);
             container.innerHTML = `
                 <div class="max-w-3xl mx-auto bg-white rounded-2xl p-6 sm:p-8 border border-slate-200 shadow-xs">
                     <div class="flex items-center gap-3 mb-6 pb-4 border-b border-slate-100">
@@ -962,11 +1019,36 @@
                         </div>
                         <div>
                             <h2 class="text-xl font-bold text-slate-800">Identitas Satuan Pendidikan</h2>
-                            <p class="text-xs text-slate-500">Informasi ini akan tampil pada header rapor dan lembar ekspor Excel.</p>
+                            <p class="text-xs text-slate-500">Informasi dan logo sekolah akan tampil pada tampilan aplikasi dan header dokumen.</p>
                         </div>
                     </div>
 
                     <form onsubmit="saveSchoolSettings(event)" class="space-y-5">
+                        <!-- Upload Logo Sekolah -->
+                        <div class="p-4 rounded-2xl bg-slate-50 border border-slate-200 flex flex-col sm:flex-row items-center gap-5">
+                            <div class="w-24 h-24 rounded-2xl bg-white border-2 border-dashed border-slate-300 flex items-center justify-center overflow-hidden shrink-0 shadow-2xs">
+                                ${hasLogo
+                                    ? `<img src="${s.logo}" alt="Logo Sekolah" class="w-full h-full object-contain p-2">`
+                                    : `<div class="text-center text-slate-400 p-2"><i class="fa-solid fa-image text-2xl mb-1 block"></i><span class="text-[10px] font-semibold">Belum Ada Logo</span></div>`
+                                }
+                            </div>
+                            <div class="flex-1 text-center sm:text-left space-y-2">
+                                <label class="block text-xs font-bold text-slate-700 uppercase">Logo Sekolah (PNG / JPG / WEBP)</label>
+                                <p class="text-xs text-slate-500">Unggah logo resmi sekolah Anda (maksimal disarankan ukuran 500 KB agar penyimpanan tetap ringan).</p>
+                                <div class="flex flex-wrap items-center justify-center sm:justify-start gap-2 pt-1">
+                                    <label class="px-4 py-2 rounded-xl bg-primary-600 hover:bg-primary-700 text-white font-bold text-xs shadow-xs transition cursor-pointer inline-flex items-center gap-1.5">
+                                        <i class="fa-solid fa-upload"></i> Pilih & Upload Logo
+                                        <input type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml" onchange="handleSchoolLogoUpload(event)" class="hidden">
+                                    </label>
+                                    ${hasLogo ? `
+                                        <button type="button" onclick="removeSchoolLogo()" class="px-3.5 py-2 rounded-xl bg-red-50 hover:bg-red-100 text-red-600 font-bold text-xs border border-red-200 transition inline-flex items-center gap-1.5">
+                                            <i class="fa-solid fa-trash-can"></i> Hapus Logo
+                                        </button>
+                                    ` : ''}
+                                </div>
+                            </div>
+                        </div>
+
                         <div class="grid grid-cols-1 sm:grid-cols-2 gap-5">
                             <div>
                                 <label class="block text-xs font-bold text-slate-700 uppercase mb-1.5">Jenjang Pendidikan</label>
@@ -1003,6 +1085,52 @@
                     </form>
                 </div>
             `;
+        }
+
+        function handleSchoolLogoUpload(event) {
+            const file = event.target.files[0];
+            if (!file) return;
+
+            if (file.size > 1024 * 1024) {
+                showToast('Ukuran logo terlalu besar (maksimal 1 MB). Silakan kompres gambar terlebih dahulu.', 'warning');
+                return;
+            }
+
+            const reader = new FileReader();
+            reader.onload = (e) => {
+                const img = new Image();
+                img.onload = () => {
+                    const canvas = document.createElement('canvas');
+                    const maxDim = 250;
+                    let w = img.width;
+                    let h = img.height;
+                    if (w > maxDim || h > maxDim) {
+                        if (w > h) {
+                            h = Math.round((h * maxDim) / w);
+                            w = maxDim;
+                        } else {
+                            w = Math.round((w * maxDim) / h);
+                            h = maxDim;
+                        }
+                    }
+                    canvas.width = w;
+                    canvas.height = h;
+                    const ctx = canvas.getContext('2d');
+                    ctx.drawImage(img, 0, 0, w, h);
+
+                    appState.school.logo = canvas.toDataURL('image/png');
+                    saveState(true);
+                    renderPage();
+                };
+                img.src = e.target.result;
+            };
+            reader.readAsDataURL(file);
+        }
+
+        function removeSchoolLogo() {
+            appState.school.logo = '';
+            saveState(true);
+            renderPage();
         }
 
         function saveSchoolSettings(e) {
